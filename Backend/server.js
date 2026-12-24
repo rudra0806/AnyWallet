@@ -31,7 +31,7 @@ app.get("/transactions/:address", async (req, res) => {
           endblock: 99999999,
           sort: "desc",
           apikey: process.env.ETHERSCAN_API_KEY,
-          offset: 10,
+          offset: 100,
           page: 1,
         },
       }

@@ -1,6 +1,8 @@
 import { ethers } from "ethers";
-import { useState, useEffect } from "react";
+import { useState, useRef } from "react";
 import { PieChart, Pie, Cell, Tooltip, Legend } from "recharts";
+
+import { analyze } from "./risk.js";
 
 function App() {
   const [transactions, setTransactions] = useState([]);
@@ -8,7 +10,8 @@ function App() {
   const [account, setAccount] = useState("");
   const [balance, setBalance] = useState("");
   const [network, setNetwork] = useState("");
-  const [contract, setContract] = useState(null);
+  const [error, setError] = useState("");
+  const request = useRef(0);
   const [activeTab, setActiveTab] = useState("dashboard");
   const [filter, setFilter] = useState("all");
   const [showChart, setShowChart] = useState(false);
@@ -16,102 +19,23 @@ function App() {
   const [manualAddress, setManualAddress] = useState("");
   const [loading, setLoading] = useState(false);
 
-       // Calculate raw risk
-      const rawRisk =
-        account && transactions.length > 0
-          ? transactions.reduce((total, tx) => {
-              const isSent =
-                tx.from?.toLowerCase() === account.toLowerCase();
-
-              const amount = parseFloat(
-                ethers.formatEther(tx.value)
-              );
-
-              let txRisk = 0;
-
-              if (amount > 0.01) txRisk += 10;
-              if (isSent) txRisk += 5;
-
-              return total + txRisk;
-            }, 0)
-          : 0;
-
-let adjustedRisk = rawRisk;
-
-// Add risk for high transaction frequency
-if (transactions.length > 20) {
-  adjustedRisk += 15;
-} else if (transactions.length > 10) {
-  adjustedRisk += 8;
-}
-
-// Normalize to 0–100
-const walletRiskScore = Math.min(adjustedRisk, 100);
-
-          const sentTransactions = transactions.filter(
-            (tx) =>
-              tx.from?.toLowerCase() === account?.toLowerCase()
-          );
-
-          let walletBehavior = "Normal Activity";
-          let behaviorColor = "#00ffa6"; // green
-
-          const totalTx = transactions.length;
-
-          if (walletRiskScore > 40) {
-            walletBehavior = "High Risk Wallet";
-            behaviorColor = "#ff4d4d"; // red
-          }
-          else if (sentTransactions.length >= 5) {
-            walletBehavior = "High Outflow Wallet";
-            behaviorColor = "#ff9f43"; // orange
-          }
-          else if (totalTx > 20) {
-            walletBehavior = "High Activity Wallet";
-            behaviorColor = "#feca57"; // yellow
-          }
-          else if (sentTransactions.length === 0 && totalTx > 0) {
-            walletBehavior = "Passive Wallet";
-            behaviorColor = "#00ffa6"; // green
-          }
-          else if (totalTx <= 3) {
-            walletBehavior = "Low Activity Wallet";
-            behaviorColor = "#54a0ff"; // blue
-          }
-
-          // Total Sent and Received calculation with count
-          let totalSent = 0;
-          let totalReceived = 0;
-          
-
-          transactions.forEach((tx) => {
-            const amount = parseFloat(ethers.formatEther(tx.value));
-
-            const isSent =
-              tx.from?.toLowerCase() === account?.toLowerCase();
-
-            if (isSent) {
-              totalSent += amount;
-            } else {
-              totalReceived += amount;
-            }
-          });
-
-          const transactionCount = transactions.length;
-
-          const avgTransaction =
-            transactionCount > 0
-              ? (totalSent + totalReceived) / transactionCount
-              : 0;
-
-          const largestTransaction = //calc of large transac
-          transactions.length > 0
-            ? Math.max(
-                ...transactions.map(tx =>
-                  parseFloat(ethers.formatEther(tx.value))
-                )
-              )
-            : 0;  
+  const { score, reasons, flags, transfers, observations, coverage } = analyze(transactions, account);
+  const sent = transfers.filter(tx => tx.from.toLowerCase() === account.toLowerCase());
+  const sentCount = sent.length;
+  const receivedCount = transfers.length - sentCount;
+  const transactionCount = transfers.length;
+  const values = transfers.map(tx => Number(ethers.formatEther(tx.value)));
+  const totalSent = sent.reduce((sum, tx) => sum + Number(ethers.formatEther(tx.value)), 0);
+  const totalReceived = transfers.reduce((sum, tx, i) =>
+    tx.to.toLowerCase() === account.toLowerCase() ? sum + values[i] : sum, 0);
+  const avgTransaction = transactionCount ? (totalSent + totalReceived) / transactionCount : 0;
+  const largestTransaction = Math.max(0, ...values);
+  const rows = transactions.filter(tx => {
+    if (filter === "all") return true;
+    if (filter === "flagged") return flags.has(tx.hash);
+    return transfers.includes(tx) && (filter === "sent") === sent.includes(tx);
+  });
+  const pages = Math.max(1, Math.ceil(rows.length / 10));
 
           const chartData = [ //chart calc
               { name: "Sent", value: totalSent },
@@ -119,145 +43,70 @@ const walletRiskScore = Math.min(adjustedRisk, 100);
             ];
           const COLORS = ["#ff4d6d", "#00f0ff"];
 
-           const sentCount = transactions.filter(
-              (tx) =>
-                tx.from &&
-                account &&
-                tx.from.toLowerCase() === account.toLowerCase()
-            ).length;
-
-            const receivedCount = transactions.filter(
-              (tx) =>
-                tx.to &&
-                account &&
-                tx.to.toLowerCase() === account.toLowerCase()
-            ).length;
-
-    const disconnectWallet = () => {
-      setAccount("");
-      setBalance("");
-      setNetwork("");
-    };
-
-    const fetchTransactions = async (walletAddress, page = 1) => {
-      try {
-        setLoading(true); 
-        console.log("Fetching from backend:", walletAddress);
-
-    
-    const response = await fetch(`${import.meta.env.VITE_BACKEND_URL}/transactions/${walletAddress}`)
-
-    const data = await response.json();
-
-      if (data.status === "1") {
-      setTransactions(data.result);
-      setShowChart(true);        // open chart automatically
-      
-
-    } else {
-      setTransactions([]);
-    }
+  function disconnectWallet() {
+    request.current++;
+    setAccount("");
+    setTransactions([]);
+    setManualAddress("");
+    setError("");
     setLoading(false);
-
-  } catch (error) {
-    console.log("Fetch error:", error);
+    setPage("landing");
   }
-};
 
-// useEffect(() => {
-//       if (activeTab === "history" && account) {
-//         fetchTransactions(account, currentPage);
-//       }
-//     }, [activeTab, currentPage, account]);
-
-useEffect(() => {
-  const checkConnection = async () => {
-    if (!window.ethereum) return;
-
-    try {
-      const accounts = await window.ethereum.request({
-        method: "eth_accounts",
-      });
-
-      if (accounts.length > 0) {
-        const account = accounts[0];
-        setAccount(account);
-
-        const provider = new ethers.BrowserProvider(window.ethereum);
-        const signer = await provider.getSigner();
-
-        // Placeholder — replace later
-        // const contractInstance = new ethers.Contract(
-        //   "CONTRACT_ADDRESS_HERE",
-        //   ABI_HERE,
-        //   signer
-        // );
-
-        // setContract(contractInstance);
-
-        const net = await provider.getNetwork();
-        setNetwork(net.name);
-
-        const bal = await provider.getBalance(account);
-        setBalance(Number(ethers.formatEther(bal)).toFixed(4));
-        //fetchTransactions(account, currentPage);
-      }
-
-    } catch (err) {
-      console.log("Auto connect error:", err);
-    }
-  };
-
-  checkConnection();
-}, []);
-
-
-
- const connectWallet = async () => {
-console.log("Ethereum object:", window.ethereum);
-
-if (typeof window.ethereum === "undefined") {
-  alert("MetaMask not detected");
-  return;
-}
-
-if (!window.ethereum.isMetaMask) {
-  alert("MetaMask not detected properly");
-  return;
-}
-
-  try {
-    console.log("Requesting accounts...");
-    const accounts = await window.ethereum.request({
-      method: "eth_requestAccounts",
-    });
-
-    const account = accounts[0];
-    setAccount(account);
-    await fetchTransactions(account);
+  async function fetchTransactions(address) {
+    const id = ++request.current;
+    setLoading(true);
+    setError("");
+    setAccount("");
+    setTransactions([]);
+    setBalance("");
+    setNetwork("sepolia");
     setPage("dashboard");
-
-    const provider = new ethers.BrowserProvider(window.ethereum);
-
-    // Get network
-    const net = await provider.getNetwork();
-    setNetwork(net.name);
-
-    // Get balance
-    const bal = await provider.getBalance(account);
-    setBalance(Number(ethers.formatEther(bal)).toFixed(4));
-
-  } catch (error) {
-    console.log("Error:", error);
+    setActiveTab("dashboard");
+    setFilter("all");
+    setCurrentPage(1);
+    try {
+      const response = await fetch(`${import.meta.env.VITE_BACKEND_URL || "http://localhost:5000"}/transactions/${address}`);
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.result) ||
+          !(data.status === "1" || (data.message === "No transactions found" && !data.result.length))) {
+        throw Error();
+      }
+      if (id !== request.current) return;
+      setTransactions(data.result);
+      setAccount(address);
+      setShowChart(true);
+      if (window.ethereum) {
+        const provider = new ethers.BrowserProvider(window.ethereum);
+        provider.getNetwork().then(async net => {
+          if (net.chainId !== 11155111n) return;
+          const amount = await provider.getBalance(address);
+          if (id === request.current) setBalance(Number(ethers.formatEther(amount)).toFixed(4));
+        }).catch(() => { /* Balance is optional. */ });
+      }
+    } catch {
+      if (id === request.current) setError("Sepolia history unavailable. Check the backend and Etherscan API key, then retry.");
+    } finally {
+      if (id === request.current) setLoading(false);
+    }
   }
-};
 
-if (page === "landing") {
+  async function connectWallet() {
+    if (!window.ethereum) return alert("No browser wallet detected");
+    try {
+      const [address] = await window.ethereum.request({ method: "eth_requestAccounts" });
+      if (address) await fetchTransactions(address);
+    } catch {
+      alert("Wallet connection failed or cancelled.");
+    }
+  }
+
+  if (page === "landing") {
           return (
             <div className="landing">
               <h1>AnyWallet</h1>
               <p className="tagline">
-                Analyze Ethereum wallets and detect risky behavior instantly
+                Review recent Ethereum Sepolia activity for unusual patterns
                 </p>
 
               <button
@@ -267,9 +116,10 @@ if (page === "landing") {
                 Connect Wallet
               </button>
 
+               <button className="connect-btn" onClick={() => setPage("dashboard")}>Look up a public address</button>
                <div className="features">
                 <div className="feature">Risk Analysis</div>
-                <div className="feature">Transaction Monitoring</div>
+                <div className="feature">Transaction History</div>
                 <div className="feature">Wallet Intelligence</div>
                 </div>
 
@@ -283,7 +133,7 @@ if (page === "landing") {
       <div className="hero">
         <div className="hero-left">
           <h1 className="title">ANYWALLET</h1>
-         
+
         <div className="analyze-container">
          <div className="analyze-row">
 
@@ -301,8 +151,8 @@ if (page === "landing") {
           alert("Invalid Ethereum wallet address");
           return;
         }
-        setActiveTab("dashboard"); //auto opens dashboard    
-        fetchTransactions(manualAddress, 1);
+        setActiveTab("dashboard"); //auto opens dashboard
+        fetchTransactions(manualAddress);
       }}
       disabled={loading}
     >
@@ -314,12 +164,12 @@ if (page === "landing") {
 
       <div className="wallet-btn-area">
         {!account ? (
-          <button className="connect-btn" onClick={connectWallet}>
+          <button className="connect-btn" disabled={loading} onClick={connectWallet}>
             Connect Wallet
           </button>
         ) : (
           <button className="connect-btn connected" onClick={disconnectWallet}>
-            Disconnect ❌
+            Close analysis
           </button>
         )}
       </div>
@@ -347,6 +197,7 @@ if (page === "landing") {
             </div>
           )}
 
+          {error && <p role="alert">{error}</p>}
           {loading && (
             <div className="loading">
               <div className="spinner"></div>
@@ -369,84 +220,45 @@ if (page === "landing") {
               Copy
             </button>
             </p>
-            <p>Balance: {balance} ETH</p>
+            {balance && <p>Balance: {balance} ETH</p>}
             <p> Network: {network}
               <span className={`status-dot ${network === "sepolia" ? "online" : "offline"}`}></span>
             </p>
-            <p>
-              Wallet Risk Score:{" "}
-             <span
-                className="wallet-risk"
-                style={{
-                  color:
-                    walletRiskScore < 30
-                      ? "#00ff88"
-                      : walletRiskScore < 70
-                      ? "#ffcc00"
-                      : "#ff4d4d"
-                }}
-              >
-                {walletRiskScore} / 100
-              </span>
-            </p>
-
-          {walletRiskScore > 50 && (
-          <div className="risk-warning">
-            ⚠️ Suspicious wallet activity detected
-          </div>
-        )}
-
-            <div className="risk-meter">
-
-              <div className="risk-bar">
-               <div
-                    className="risk-fill"
-                    style={{
-                      width: `${walletRiskScore}%`,
-                      background:
-                        walletRiskScore < 30
-                          ? "#00ff88"
-                          : walletRiskScore < 70
-                          ? "#ffcc00"
-                          : "#ff4d4d"
-                    }}
-                  ></div>
-              </div>
-
-              <p>{walletRiskScore} / 100</p>
-
-            </div>
-
-            <p>
-              Behavior:{" "}  
-              <span className={`wallet-behavior behavior-${walletBehavior.replace(/\s+/g, "-")}`}>
-                {walletBehavior}
-              </span>
-            </p>
-
-            <p className="behavior-info">
-              {walletBehavior === "High Risk Wallet" &&
-                "This wallet shows suspicious transaction patterns."}
-
-              {walletBehavior === "High Outflow Wallet" &&
-                "Most transactions are outgoing transfers."}
-
-              {walletBehavior === "High Activity Wallet" &&
-                "This wallet performs many transactions frequently."}
-
-              {walletBehavior === "Passive Wallet" &&
-                "This wallet mostly receives funds and rarely sends."}
-
-              {walletBehavior === "Low Activity Wallet" &&
-                "Only a few transactions detected."}
-            </p>
+            <h3>Activity review · {score === null ? "No data" : score + " / 100"}</h3>
+            <p>Latest {transactions.length} normal Sepolia transactions. Token events and internal transfers are excluded.</p>
+            {transactions.length < 10 && <p>Limited history. Some patterns may be missed.</p>}
+            {reasons.map(reason => <p className="risk-warning" key={reason}>{reason}</p>)}
+            {score === 0 && <p>No scored patterns in this sample.</p>}
+            {transactions.length > 0 && (
+              <section aria-label="Behavioural analysis">
+                <h3>Behavioural analysis</h3>
+                <p>Observed from {new Date(coverage.first * 1000).toLocaleDateString()} to {new Date(coverage.last * 1000).toLocaleDateString()}</p>
+                <p>{coverage.peers} distinct transfer partners · {coverage.sends} outgoing transfers</p>
+                {transactions.length === 100 && <p>100-record limit reached. Earlier activity may be missing.</p>}
+                {coverage.sends < 6 && <p>Too few sends for amount comparison.</p>}
+                {coverage.last - coverage.first < 8 * 86400 && <p>Frequency comparison needs eight days of history.</p>}
+                {observations.length > 0 && <p>These observations add no points.</p>}
+                {observations.map(({label, detail, count}) => (
+                  <p key={label}><strong>{label} ({count})</strong> · {detail}</p>
+                ))}
+                {flags.size > 0 && (
+                  <button className="chart-toggle" onClick={() => {
+                    setFilter("flagged");
+                    setCurrentPage(1);
+                    setActiveTab("history");
+                  }}>Review flagged transactions ({flags.size})</button>
+                )}
+              </section>
+            )}
+            <p>Points indicate patterns to review. They do not measure fraud probability or establish safety.</p>
+            <p>Totals below count successful, nonzero ETH transfers between different addresses.</p>
 
                <button
                 className="chart-toggle"
                 onClick={() => setShowChart(!showChart)}
               >
                 {showChart ? "Hide Activity Chart" : "Show Activity Chart"}
-              </button>     
+              </button>
 
             <h3 className="analytics-title">Wallet Analytics</h3>
           <div className="analytics-grid">
@@ -462,7 +274,7 @@ if (page === "landing") {
             </div>
 
             <div className="analytics-card">
-              <h4>Transactions</h4>
+              <h4>Transfers</h4>
               <p>{transactionCount}</p>
             </div>
 
@@ -483,7 +295,7 @@ if (page === "landing") {
   <h3>Wallet Activity</h3>
 
 <div className="tx-summary">
-  Transactions: {transactions.length} |
+  Transfers: {transactionCount} |
   Sent: {sentCount} |
   Received: {receivedCount}
 </div>
@@ -522,19 +334,21 @@ if (page === "landing") {
           </div>
         )}
 
-        
+
 
       {account && activeTab === "history" && (
   <div className="history">
     <h2>Transaction History</h2>
 
-    <div className="tx-filters">
+    <p>Sepolia · {account}</p>
+    <div className="tx-filters" onClick={() => setCurrentPage(1)}>
+      <button onClick={() => setFilter("flagged")}>Flagged</button>
       <button onClick={() => setFilter("all")}>All</button>
       <button onClick={() => setFilter("sent")}>Sent</button>
       <button onClick={() => setFilter("received")}>Received</button>
     </div>
 
-    {transactions.length === 0 ? (
+    {rows.length === 0 ? (
       <p>No transactions found.</p>
     ) : (
       <table className="tx-table">
@@ -545,49 +359,27 @@ if (page === "landing") {
             <th>Amount</th>
             <th>Block</th>
             <th>View</th>
-            <th>Risk</th>
+            <th>Review</th>
           </tr>
         </thead>
 
         <tbody>
-          {transactions
-            .filter((tx) => {
-              const isSent =
-                tx.from?.toLowerCase() === account?.toLowerCase();
-
-              if (filter === "sent") return isSent;
-              if (filter === "received") return !isSent;
-              return true;
-            })
-            .map((tx, index) => {
-              const amount = parseFloat(ethers.formatEther(tx.value));
-
-                let txRisk = "Low";
-                let riskColor = "#00ff88";
-
-                if (amount > 1) {
-                  txRisk = "High";
-                  riskColor = "#ff4d4d";
-                } else if (amount > 0.1) {
-                  txRisk = "Medium";
-                  riskColor = "#ffcc00";
-                }
-              const isSent =
-                tx.from?.toLowerCase() === account?.toLowerCase();
-
-             
-
+          {rows.slice((currentPage - 1) * 10, currentPage * 10).map(tx => {
+              const amount = ethers.formatEther(tx.value);
+              const txRisk = flags.get(tx.hash)?.join(", ");
+              const riskColor = txRisk ? "#ffcc00" : "inherit";
+              const isSent = tx.from.toLowerCase() === account.toLowerCase();
               return (
                 <tr
-                    key={index}
+                    key={tx.hash}
                     style={{
                       background:
-                        parseFloat(amount) > 1 ? "rgba(255,77,77,0.1)" : "transparent"
+                        txRisk ? "rgba(255,77,77,0.1)" : "transparent"
                     }}
                   >
                   <td>{tx.hash.slice(0, 10)}...</td>
-                  <td>{isSent ? "Sent" : "Received"}</td>
-                  <td>{parseFloat(amount).toFixed(4)} ETH</td>
+                  <td>{tx.isError === "1" ? "Failed" : transfers.includes(tx) ? (isSent ? "Sent" : "Received") : "Other"}</td>
+                  <td>{tx.isError === "1" ? "—" : amount + " ETH"}</td>
                   <td>{tx.blockNumber}</td>
                   <td>
                     <a
@@ -622,21 +414,22 @@ if (page === "landing") {
           if (currentPage > 1) {
             const newPage = currentPage - 1;
             setCurrentPage(newPage);
-            fetchTransactions(account, newPage);
+
           }
         }}
       >
         ← Previous
       </button>
 
-      <span className="page-number">Page {currentPage}</span>
+      <span className="page-number">Page {currentPage} of {pages}</span>
 
       <button
         className="page-btn"
+        disabled={currentPage >= pages}
         onClick={() => {
           const newPage = currentPage + 1;
           setCurrentPage(newPage);
-          fetchTransactions(account, newPage);
+
         }}
       >
         Next →
