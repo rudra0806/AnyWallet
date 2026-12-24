@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 84" role="img" aria-labelledby="name">
+  <title id="name">AnyWallet</title>
+  <defs>
+    <linearGradient id="a" x1="0" y1="1" x2="0.5" y2="0">
+      <stop stop-color="#1ab6f6"/>
+      <stop offset="1" stop-color="#85fff1"/>
+    </linearGradient>
+    <linearGradient id="w" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#1688ec"/>
+      <stop offset=".55" stop-color="#22d4ed"/>
+      <stop offset="1" stop-color="#8affdf"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#w)" d="M28 12h15l11 35 9-24h11l8 24 11-35h15L88 72H76l-8-23-8 23H48Z"/>
+  <path fill="#113f85" d="M28 12h15l5 15-9 18Z"/>
+  <path fill="url(#a)" d="M0 72 24 16q2-4 6-4h13L18 72Z"/>
+  <circle cx="32" cy="65" r="7" fill="#7dfbe5"/>
+</svg>

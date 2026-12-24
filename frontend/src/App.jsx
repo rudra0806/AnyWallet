@@ -1,23 +1,64 @@
 import { ethers } from "ethers";
-import { useState, useRef } from "react";
-import { PieChart, Pie, Cell, Tooltip, Legend } from "recharts";
+import { useState, useRef, useEffect } from "react";
+import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip, Legend } from "recharts";
 
 import { analyze } from "./risk.js";
 
+const sampleAddress = "0xfff9976782d46cc05630d1f6ebab18b2324d6b14";
+
+function LookupCards() {
+  const features = [
+    ["Risk analysis", "See what affects the score", "M12 3 3 7v5q0 6 9 10 9-4 9-10V7L12 3ZM8 12l3 3 5-6"],
+    ["Behaviour", "Spot changes in activity", "M2 12h5l3-8 4 16 3-8h5"],
+    ["Transactions", "Trace senders and receivers", "M3 7h18l-4-4M21 17H3l4 4"],
+  ];
+  return (
+    <div className="lookup-cards">
+      {features.map(([name, detail, path]) => (
+        <div key={name}>
+          <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+            <path d={path} />
+          </svg>
+          <strong>{name}</strong>
+          <p>{detail}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Party({ address, account, label }) {
+  if (!address) return <div>{label} · {label === "To" ? "Contract creation" : "Unavailable"}</div>;
+  const selected = address.toLowerCase() === account.toLowerCase();
+  return (
+    <details className="party">
+      <summary>
+        {label} · {address.slice(0, 6)}…{address.slice(-4)}
+        {selected && <strong> Analysed</strong>}
+      </summary>
+      <a href={`https://sepolia.etherscan.io/address/${address}`} target="_blank" rel="noopener noreferrer">
+        {address}
+      </a>
+    </details>
+  );
+}
+
 function App() {
+  const [initial] = useState(() => window.history.state?.anyWallet || {});
+  const [lookup, setLookup] = useState(() => ethers.isAddress(initial.lookup) ? initial.lookup : "");
   const [transactions, setTransactions] = useState([]);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [requestedPage, setCurrentPage] = useState(initial.currentPage || 1);
   const [account, setAccount] = useState("");
   const [balance, setBalance] = useState("");
   const [network, setNetwork] = useState("");
   const [error, setError] = useState("");
   const request = useRef(0);
-  const [activeTab, setActiveTab] = useState("dashboard");
-  const [filter, setFilter] = useState("all");
-  const [showChart, setShowChart] = useState(false);
-  const [page, setPage] = useState("landing");
-  const [manualAddress, setManualAddress] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState(initial.activeTab || "dashboard");
+  const [filter, setFilter] = useState(initial.filter || "all");
+  const [showChart, setShowChart] = useState(initial.showChart ?? true);
+  const [page, setPage] = useState(initial.page === "dashboard" ? "dashboard" : "landing");
+  const [manualAddress, setManualAddress] = useState(lookup);
+  const [loading, setLoading] = useState(Boolean(lookup));
 
   const { score, reasons, flags, transfers, observations, coverage } = analyze(transactions, account);
   const sent = transfers.filter(tx => tx.from.toLowerCase() === account.toLowerCase());
@@ -37,14 +78,30 @@ function App() {
   });
   const pages = Math.max(1, Math.ceil(rows.length / 10));
 
+  const currentPage = account ? Math.min(requestedPage, pages) : requestedPage;
+
+  useEffect(() => {
+    const anyWallet = page === "landing" ? null :
+      { page, lookup, activeTab, filter, currentPage, showChart };
+    window.history.replaceState({ ...window.history.state, anyWallet }, "");
+  }, [page, lookup, activeTab, filter, currentPage, showChart]);
+
+  useEffect(() => {
+    if (!ethers.isAddress(initial.lookup)) return;
+    // Cancel the first scheduled load during React Strict Mode's remount.
+    const timer = window.setTimeout(() => fetchTransactions(initial.lookup, true), 0);
+    return () => window.clearTimeout(timer);
+  }, [initial]);
+
           const chartData = [ //chart calc
               { name: "Sent", value: totalSent },
               { name: "Received", value: totalReceived }
             ];
-          const COLORS = ["#ff4d6d", "#00f0ff"];
+          const COLORS = ["#ff4d6d", "#60c6cf"];
 
   function disconnectWallet() {
     request.current++;
+    setLookup("");
     setAccount("");
     setTransactions([]);
     setManualAddress("");
@@ -53,7 +110,9 @@ function App() {
     setPage("landing");
   }
 
-  async function fetchTransactions(address) {
+  async function fetchTransactions(address, restoring = false) {
+    setLookup(address);
+    setManualAddress(address);
     const id = ++request.current;
     setLoading(true);
     setError("");
@@ -62,11 +121,18 @@ function App() {
     setBalance("");
     setNetwork("sepolia");
     setPage("dashboard");
-    setActiveTab("dashboard");
-    setFilter("all");
-    setCurrentPage(1);
+    if (!restoring) {
+      setActiveTab("dashboard");
+      setFilter("all");
+      setCurrentPage(1);
+      setShowChart(true);
+    }
     try {
       const response = await fetch(`${import.meta.env.VITE_BACKEND_URL || "http://localhost:5000"}/transactions/${address}`);
+      if (response.status === 429) {
+        if (id === request.current) setError("Too many lookups. Please wait a minute and try again.");
+        return;
+      }
       const data = await response.json();
       if (!response.ok || !Array.isArray(data.result) ||
           !(data.status === "1" || (data.message === "No transactions found" && !data.result.length))) {
@@ -75,7 +141,6 @@ function App() {
       if (id !== request.current) return;
       setTransactions(data.result);
       setAccount(address);
-      setShowChart(true);
       if (window.ethereum) {
         const provider = new ethers.BrowserProvider(window.ethereum);
         provider.getNetwork().then(async net => {
@@ -85,7 +150,7 @@ function App() {
         }).catch(() => { /* Balance is optional. */ });
       }
     } catch {
-      if (id === request.current) setError("Sepolia history unavailable. Check the backend and Etherscan API key, then retry.");
+      if (id === request.current) setError("Sepolia history is temporarily unavailable. Please retry later.");
     } finally {
       if (id === request.current) setLoading(false);
     }
@@ -104,9 +169,10 @@ function App() {
   if (page === "landing") {
           return (
             <div className="landing">
+              <img className="brand-mark" src="/anywallet.svg" alt="" width="104" height="81" />
               <h1>AnyWallet</h1>
               <p className="tagline">
-                Review recent Ethereum Sepolia activity for unusual patterns
+                Analyze Ethereum wallets and detect risky behavior instantly
                 </p>
 
               <button
@@ -130,14 +196,25 @@ function App() {
 
   return (
     <div className="app">
+      {!account && (
+        <button className="lookup-back" onClick={disconnectWallet}>
+          <span aria-hidden="true">&larr; </span>Back
+        </button>
+      )}
       <div className="hero">
         <div className="hero-left">
+          {!account && (
+            <img className="brand-mark" src="/anywallet.svg" alt="" width="86" height="68" />
+          )}
           <h1 className="title">ANYWALLET</h1>
+          {!account && <p className="lookup-description">Review wallet activity, spot unusual patterns and assess potential risks.</p>}
+          {!account && <span className="network-label">Sepolia Testnet</span>}
 
         <div className="analyze-container">
          <div className="analyze-row">
 
       <input
+        aria-label="Sepolia wallet address"
         placeholder="Enter wallet address (0x...)"
         className="wallet-input"
         value={manualAddress}
@@ -162,6 +239,14 @@ function App() {
       </div>
       </div>
 
+      {!account && (
+        <>
+          <button className="sample-link" disabled={loading} onClick={() => fetchTransactions(sampleAddress)}>
+            Try a sample Sepolia contract &rarr;
+          </button>
+          <LookupCards />
+        </>
+      )}
       <div className="wallet-btn-area">
         {!account ? (
           <button className="connect-btn" disabled={loading} onClick={connectWallet}>
@@ -300,7 +385,8 @@ function App() {
   Received: {receivedCount}
 </div>
 
-  <PieChart width={300} height={260}>
+  <ResponsiveContainer width="100%" height={260}>
+  <PieChart>
   <Pie
     data={chartData}
     dataKey="value"
@@ -309,7 +395,8 @@ function App() {
     cy="50%"
     innerRadius={60}
     outerRadius={90}
-    paddingAngle={3}>
+    isAnimationActive={false}
+    paddingAngle={0}>
     {chartData.map((entry, index) => (
      <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
     ))}
@@ -319,7 +406,7 @@ function App() {
         y="50%"
         textAnchor="middle"
         dominantBaseline="middle"
-        fill="#00f0ff"
+        fill="#60c6cf"
         fontSize="16"
         fontWeight="600"
       >
@@ -328,6 +415,7 @@ function App() {
   <Tooltip />
   <Legend />
 </PieChart>
+  </ResponsiveContainer>
 
       </div>
     )}
@@ -342,20 +430,22 @@ function App() {
 
     <p>Sepolia · {account}</p>
     <div className="tx-filters" onClick={() => setCurrentPage(1)}>
-      <button onClick={() => setFilter("flagged")}>Flagged</button>
-      <button onClick={() => setFilter("all")}>All</button>
-      <button onClick={() => setFilter("sent")}>Sent</button>
-      <button onClick={() => setFilter("received")}>Received</button>
+      <button aria-pressed={filter === "flagged"} onClick={() => setFilter("flagged")}>Flagged</button>
+      <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>All</button>
+      <button aria-pressed={filter === "sent"} onClick={() => setFilter("sent")}>Sent</button>
+      <button aria-pressed={filter === "received"} onClick={() => setFilter("received")}>Received</button>
     </div>
 
     {rows.length === 0 ? (
       <p>No transactions found.</p>
     ) : (
+      <div className="table-scroll">
       <table className="tx-table">
         <thead>
           <tr>
             <th>Hash</th>
             <th>Type</th>
+            <th>Sender / Receiver</th>
             <th>Amount</th>
             <th>Block</th>
             <th>View</th>
@@ -377,11 +467,17 @@ function App() {
                         txRisk ? "rgba(255,77,77,0.1)" : "transparent"
                     }}
                   >
-                  <td>{tx.hash.slice(0, 10)}...</td>
-                  <td>{tx.isError === "1" ? "Failed" : transfers.includes(tx) ? (isSent ? "Sent" : "Received") : "Other"}</td>
-                  <td>{tx.isError === "1" ? "—" : amount + " ETH"}</td>
-                  <td>{tx.blockNumber}</td>
-                  <td>
+                  <td data-label="Hash">{tx.hash.slice(0, 10)}...</td>
+                  <td data-label="Type">{tx.isError === "1" ? "Failed" : transfers.includes(tx) ? (isSent ? "Sent" : "Received") : "Other"}</td>
+                  <td data-label="Addresses">
+                    <div className="parties">
+                      <Party label="From" address={tx.from} account={account} />
+                      <Party label="To" address={tx.to} account={account} />
+                    </div>
+                  </td>
+                  <td data-label="Amount">{tx.isError === "1" ? "—" : amount + " ETH"}</td>
+                  <td data-label="Block">{tx.blockNumber}</td>
+                  <td data-label="View">
                     <a
                       href={`https://sepolia.etherscan.io/tx/${tx.hash}`}
                       target="_blank"
@@ -390,7 +486,7 @@ function App() {
                       View
                     </a>
                   </td>
-                  <td>
+                  <td data-label="Review">
                   <span style={{ color: riskColor, fontWeight: "bold" }}>
                     {txRisk}
                   </span>
@@ -400,6 +496,7 @@ function App() {
             })}
         </tbody>
       </table>
+      </div>
     )}
   </div>
 )}
